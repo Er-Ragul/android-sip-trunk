@@ -227,8 +227,19 @@ class SipTrunkEngine(
                     onEvent("sip_reply", json.optString("text"))
                 }
             },
-            onHangupRequested = { reason ->
-                endActiveSipCall(reason)
+            onHangupRequested = { reason, delayMs ->
+                val waitMs = delayMs.coerceIn(0L, 15000L)
+                if (waitMs > 0L) {
+                    Thread {
+                        try {
+                            Thread.sleep(waitMs)
+                        } catch (_: InterruptedException) {
+                        }
+                        endActiveSipCall(reason)
+                    }.start()
+                } else {
+                    endActiveSipCall(reason)
+                }
             }
         ).also {
             // Request 8 kHz input & 8 kHz output from backend so RTP PCMU needs zero heavy resampling!

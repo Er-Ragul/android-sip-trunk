@@ -20,6 +20,11 @@ function nowStamp() {
 
 export default function App() {
   const [handleCallsAllowed, setHandleCallsAllowed] = useState(false);
+  const [autoAnswerEnabled, setAutoAnswerEnabled] = useState(true);
+  const [autoAnswerDelayMs, setAutoAnswerDelayMs] = useState(1500);
+  const [requireBackendOnline, setRequireBackendOnline] = useState(false);
+  const [attendedCallsCount, setAttendedCallsCount] = useState(0);
+  const [lastAttendedCaller, setLastAttendedCaller] = useState("");
   const [permissions, setPermissions] = useState({});
   const [backendUrl, setBackendUrl] = useState("https://192.168.1.7:8443");
   const [serverStatus, setServerStatus] = useState(null);
@@ -45,6 +50,22 @@ export default function App() {
     ]);
   }, []);
 
+  const syncBackendSettings = useCallback(
+    async (overrides = {}) => {
+      const nextBackendUrl = overrides.backendUrl ?? backendUrl;
+      const nextBt = overrides.useBluetoothHfp ?? useBluetoothHfp;
+      const nextSpeaker = overrides.useSpeakerphone ?? useSpeakerphone;
+      const nextDelay = overrides.autoAnswerDelayMs ?? autoAnswerDelayMs;
+      await cellularConnector.configureBackend({
+        backendUrl: nextBackendUrl,
+        useBluetoothHfpBridge: nextBt,
+        useSpeakerphoneBridge: nextSpeaker,
+        autoAnswerDelayMs: nextDelay,
+      });
+    },
+    [backendUrl, useBluetoothHfp, useSpeakerphone, autoAnswerDelayMs]
+  );
+
   useEffect(() => {
     (async () => {
       try {
@@ -58,6 +79,33 @@ export default function App() {
         setCallerNumber(st.callerNumber || "");
         setBridgeConnected(Boolean(st.bridgeConnected));
         setSipRunning(Boolean(st.sipTrunkRunning));
+        if (typeof st.handleCallsAllowed === "boolean") {
+          setHandleCallsAllowed(st.handleCallsAllowed);
+        }
+        if (typeof st.autoAnswerEnabled === "boolean") {
+          setAutoAnswerEnabled(st.autoAnswerEnabled);
+        }
+        if (typeof st.autoAnswerDelayMs === "number") {
+          setAutoAnswerDelayMs(st.autoAnswerDelayMs);
+        }
+        if (typeof st.requireBackendOnline === "boolean") {
+          setRequireBackendOnline(st.requireBackendOnline);
+        }
+        if (typeof st.useBluetoothHfpBridge === "boolean") {
+          setUseBluetoothHfp(st.useBluetoothHfpBridge);
+        }
+        if (typeof st.useSpeakerphoneBridge === "boolean") {
+          setUseSpeakerphone(st.useSpeakerphoneBridge);
+        }
+        if (st.backendUrl) {
+          setBackendUrl(st.backendUrl);
+        }
+        if (typeof st.attendedCallsCount === "number") {
+          setAttendedCallsCount(st.attendedCallsCount);
+        }
+        if (st.lastAttendedCaller) {
+          setLastAttendedCaller(st.lastAttendedCaller);
+        }
       } catch (_err) {
         // Ignore startup probe errors in Expo Go / web preview
       }
@@ -79,6 +127,18 @@ export default function App() {
         }
         appendLog("system", `[${st}] ${ev.message || ""}`);
       }),
+      cellularConnector.subscribe("autoAttended", (ev) => {
+        if (typeof ev.attendedCallsCount === "number") {
+          setAttendedCallsCount(ev.attendedCallsCount);
+        }
+        if (ev.callerNumber) {
+          setLastAttendedCaller(ev.callerNumber);
+        }
+        appendLog(
+          "system",
+          `Auto-attended incoming call from ${ev.callerNumber || "Caller"} (${ev.backendOnline ? "AI bridge active" : "AI server offline"})`
+        );
+      }),
       cellularConnector.subscribe("transcript", (ev) => {
         appendLog("caller", ev.text);
       }),
@@ -99,7 +159,12 @@ export default function App() {
     try {
       const updated = await cellularConnector.requestAndroidCallPermissions();
       setPermissions(updated || {});
-      appendLog("system", updated.allGranted ? "All Android call/audio permissions granted." : "Some Android permissions still pending.");
+      appendLog(
+        "system",
+        updated.allGranted
+          ? "All Android call/audio permissions granted."
+          : "Some Android permissions still pending."
+      );
     } catch (err) {
       Alert.alert("Permission Error", err.message || String(err));
     }
@@ -119,30 +184,81 @@ export default function App() {
       const updated = await cellularConnector.requestAndroidCallPermissions();
       setPermissions(updated || {});
     }
-    await cellularConnector.configureBackend({
-      backendUrl,
-      useBluetoothHfpBridge: useBluetoothHfp,
-      useSpeakerphoneBridge: useSpeakerphone,
-      autoAnswerDelayMs: 1500,
+    await syncBackendSettings();
+    await cellularConnector.setAutoAnswerConfig({
+      autoAnswerEnabled,
+      autoAnswerDelayMs,
+      requireBackendOnline,
     });
     const saved = await cellularConnector.setHandleCallsAllowed(nextVal);
     setHandleCallsAllowed(Boolean(saved));
     appendLog(
       "system",
       saved
-        ? "Call handling ENABLED — incoming SIM calls will be answered and routed to Tamil Voice AI."
+        ? autoAnswerEnabled
+          ? `Call handling ENABLED — incoming SIM calls will be auto-attended after ${autoAnswerDelayMs}ms.`
+          : "Call handling ENABLED — tap Answer on incoming calls to bridge to AI."
         : "Call handling DISABLED — incoming SIM calls will not be answered by this app."
+    );
+  };
+
+  const handleToggleAutoAnswer = async (nextVal) => {
+    if (nextVal && !permissions.allGranted) {
+      const updated = await cellularConnector.requestAndroidCallPermissions();
+      setPermissions(updated || {});
+    }
+    const saved = await cellularConnector.setAutoAnswerConfig({
+      autoAnswerEnabled: nextVal,
+      autoAnswerDelayMs,
+      requireBackendOnline,
+    });
+    setAutoAnswerEnabled(Boolean(saved.autoAnswerEnabled));
+    if (nextVal && !handleCallsAllowed) {
+      const allowed = await cellularConnector.setHandleCallsAllowed(true);
+      setHandleCallsAllowed(Boolean(allowed));
+    }
+    appendLog(
+      "system",
+      saved.autoAnswerEnabled
+        ? `Automatic call attending ENABLED (${saved.autoAnswerDelayMs}ms ring delay).`
+        : "Automatic call attending PAUSED (manual answer mode)."
+    );
+  };
+
+  const handleSelectAutoAnswerDelay = async (delayMs) => {
+    setAutoAnswerDelayMs(delayMs);
+    await cellularConnector.setAutoAnswerConfig({
+      autoAnswerEnabled,
+      autoAnswerDelayMs: delayMs,
+      requireBackendOnline,
+    });
+    appendLog(
+      "system",
+      delayMs === 0
+        ? "Auto-answer ring delay set to Instant (0ms)."
+        : `Auto-answer ring delay set to ${(delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1)}s.`
+    );
+  };
+
+  const handleToggleRequireBackendOnline = async (nextVal) => {
+    setRequireBackendOnline(nextVal);
+    await cellularConnector.setAutoAnswerConfig({
+      autoAnswerEnabled,
+      autoAnswerDelayMs,
+      requireBackendOnline: nextVal,
+    });
+    appendLog(
+      "system",
+      nextVal
+        ? "Auto-answer will wait for AI server to be online & enabled."
+        : "Auto-answer will attend calls even when AI server is offline."
     );
   };
 
   const handleCheckServer = async () => {
     setCheckingServer(true);
     try {
-      await cellularConnector.configureBackend({
-        backendUrl,
-        useSpeakerphoneBridge: useSpeakerphone,
-        autoAnswerDelayMs: 1500,
-      });
+      await syncBackendSettings();
       const st = await cellularConnector.checkBackendCellularStatus(backendUrl);
       setServerStatus(st);
       appendLog(
@@ -165,11 +281,7 @@ export default function App() {
 
   const handleToggleSipTrunk = async () => {
     try {
-      await cellularConnector.configureBackend({
-        backendUrl,
-        useSpeakerphoneBridge: useSpeakerphone,
-        autoAnswerDelayMs: 1500,
-      });
+      await syncBackendSettings();
       if (sipRunning) {
         await cellularConnector.stopSipTrunk();
         setSipRunning(false);
@@ -186,32 +298,23 @@ export default function App() {
 
   const handleToggleBluetoothHfp = async (val) => {
     setUseBluetoothHfp(val);
-    await cellularConnector.configureBackend({
-      backendUrl,
-      useBluetoothHfpBridge: val,
-      useSpeakerphoneBridge: useSpeakerphone,
-      autoAnswerDelayMs: 1500,
-    });
-    appendLog("system", val ? "Bluetooth HFP digital bridge ENABLED." : "Bluetooth HFP bridge DISABLED (using speakerphone fallback).");
+    await syncBackendSettings({ useBluetoothHfp: val });
+    appendLog(
+      "system",
+      val
+        ? "Bluetooth HFP digital bridge ENABLED."
+        : "Bluetooth HFP bridge DISABLED (using speakerphone fallback)."
+    );
   };
 
   const handleToggleSpeakerphone = async (val) => {
     setUseSpeakerphone(val);
-    await cellularConnector.configureBackend({
-      backendUrl,
-      useBluetoothHfpBridge: useBluetoothHfp,
-      useSpeakerphoneBridge: val,
-      autoAnswerDelayMs: 1500,
-    });
+    await syncBackendSettings({ useSpeakerphone: val });
   };
 
   const handleTestVoiceBridge = async () => {
     try {
-      await cellularConnector.configureBackend({
-        backendUrl,
-        useSpeakerphoneBridge: useSpeakerphone,
-        autoAnswerDelayMs: 1500,
-      });
+      await syncBackendSettings();
       await cellularConnector.connectAiBridge("Android SIP Test");
     } catch (err) {
       Alert.alert("AI Voice Bridge", err.message || String(err));
@@ -249,8 +352,16 @@ export default function App() {
 
         <PermissionCard
           handleCallsAllowed={handleCallsAllowed}
+          autoAnswerEnabled={autoAnswerEnabled}
+          autoAnswerDelayMs={autoAnswerDelayMs}
+          requireBackendOnline={requireBackendOnline}
+          attendedCallsCount={attendedCallsCount}
+          lastAttendedCaller={lastAttendedCaller}
           permissions={permissions}
           onToggleHandleCalls={handleToggleCallConsent}
+          onToggleAutoAnswer={handleToggleAutoAnswer}
+          onSelectAutoAnswerDelay={handleSelectAutoAnswerDelay}
+          onToggleRequireBackendOnline={handleToggleRequireBackendOnline}
           onRequestPermissions={handleRequestPermissions}
           onRequestDialerRole={handleRequestDialerRole}
         />

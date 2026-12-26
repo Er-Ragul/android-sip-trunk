@@ -35,7 +35,7 @@ class AiWebRtcConnector(
     private val onDisconnected: (reason: String) -> Unit,
     private val onAiPcmAudio: (pcmBytes: ByteArray, sampleRate: Int) -> Unit,
     private val onJsonEvent: (JSONObject) -> Unit,
-    private val onHangupRequested: (reason: String) -> Unit
+    private val onHangupRequested: (reason: String, delayMs: Long) -> Unit
 ) {
     companion object {
         private const val TAG = "AiWebRtcConnector"
@@ -72,10 +72,19 @@ class AiWebRtcConnector(
     fun getCallId(): String = activeCallId
 
     /** Query `GET /api/cellular/status` to check `ENABLE_CELLULAR_CALLS` and active persona/model. */
-    fun fetchCellularStatus(baseUrl: String): JSONObject {
+    fun fetchCellularStatus(baseUrl: String, timeoutMs: Long = 8000L): JSONObject {
         val clean = baseUrl.trim().trimEnd('/')
         val req = Request.Builder().url("$clean/api/cellular/status").get().build()
-        httpClient.newCall(req).execute().use { resp ->
+        val client = if (timeoutMs in 500L..7999L) {
+            httpClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            httpClient
+        }
+        client.newCall(req).execute().use { resp ->
             val body = resp.body?.string() ?: "{}"
             if (!resp.isSuccessful) {
                 throw IllegalStateException("HTTP ${resp.code}: $body")
@@ -149,7 +158,8 @@ class AiWebRtcConnector(
                         activeCallId = json.optString("call_id", "")
                         onConnected(activeCallId)
                     } else if (mtype == "hangup_call") {
-                        onHangupRequested(json.optString("reason", "session_complete"))
+                        val delayMs = json.optLong("delay_ms", 600L).coerceIn(0L, 15000L)
+                        onHangupRequested(json.optString("reason", "session_complete"), delayMs)
                     }
                     onJsonEvent(json)
                 } catch (e: Exception) {

@@ -45,6 +45,7 @@ export class CellularWebRtcConnector {
       assistantReply: new Set(),
       sipTrunk: new Set(),
       audioLevel: new Set(),
+      autoAttended: new Set(),
     };
     this._bindNativeEvents();
   }
@@ -75,6 +76,9 @@ export class CellularWebRtcConnector {
       }),
       this.emitter.addListener("onAudioLevel", (payload) => {
         this.listeners.audioLevel.forEach((cb) => cb(payload));
+      }),
+      this.emitter.addListener("onCallAutoAttended", (payload) => {
+        this.listeners.autoAttended.forEach((cb) => cb(payload));
       })
     );
   }
@@ -142,6 +146,26 @@ export class CellularWebRtcConnector {
       return Boolean(allowed);
     }
     return await NativeBridge.setHandleCallsAllowed(Boolean(allowed));
+  }
+
+  async setAutoAnswerConfig({
+    autoAnswerEnabled = true,
+    autoAnswerDelayMs = 1500,
+    requireBackendOnline = false,
+  }) {
+    const safeDelay = Math.max(0, Math.min(15000, Number(autoAnswerDelayMs) || 0));
+    if (!NativeBridge || typeof NativeBridge.setAutoAnswerConfig !== "function") {
+      return {
+        autoAnswerEnabled: Boolean(autoAnswerEnabled),
+        autoAnswerDelayMs: safeDelay,
+        requireBackendOnline: Boolean(requireBackendOnline),
+      };
+    }
+    return await NativeBridge.setAutoAnswerConfig(
+      Boolean(autoAnswerEnabled),
+      safeDelay,
+      Boolean(requireBackendOnline)
+    );
   }
 
   async configureBackend({
@@ -264,9 +288,17 @@ export class CellularWebRtcConnector {
         callState: "IDLE",
         callerNumber: "",
         handleCallsAllowed: false,
+        autoAnswerEnabled: true,
+        autoAnswerDelayMs: 1500,
+        requireBackendOnline: false,
+        useBluetoothHfpBridge: true,
+        useSpeakerphoneBridge: true,
         bridgeConnected: false,
         sipTrunkRunning: false,
         backendUrl: this.backendUrl,
+        attendedCallsCount: 0,
+        lastAttendedCaller: "",
+        lastAttendedAtMs: 0,
       };
     }
     return await NativeBridge.getBridgeStatus();

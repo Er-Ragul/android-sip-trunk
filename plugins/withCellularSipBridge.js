@@ -131,6 +131,40 @@ function withCellularManifest(config) {
       });
     }
 
+    // Add ACTION_DIAL intent filters to MainActivity so Android 10+ RoleManager.ROLE_DIALER
+    // recognizes this app as an eligible InCallService dialer when requested by the user.
+    const mainActivity =
+      app.activity &&
+      app.activity.find(
+        (act) =>
+          act.$ &&
+          (act.$["android:name"] === ".MainActivity" ||
+            act.$["android:name"] === "com.tamilvoiceai.androidsip.MainActivity")
+      );
+    if (mainActivity) {
+      if (!mainActivity["intent-filter"]) {
+        mainActivity["intent-filter"] = [];
+      }
+      const hasDialFilter = mainActivity["intent-filter"].some(
+        (f) =>
+          f.action &&
+          f.action.some((a) => a.$ && a.$["android:name"] === "android.intent.action.DIAL")
+      );
+      if (!hasDialFilter) {
+        mainActivity["intent-filter"].push(
+          {
+            action: [{ $: { "android:name": "android.intent.action.DIAL" } }],
+            category: [{ $: { "android:name": "android.intent.category.DEFAULT" } }],
+          },
+          {
+            action: [{ $: { "android:name": "android.intent.action.DIAL" } }],
+            category: [{ $: { "android:name": "android.intent.category.DEFAULT" } }],
+            data: [{ $: { "android:scheme": "tel" } }],
+          }
+        );
+      }
+    }
+
     return mod;
   });
 }
@@ -214,11 +248,38 @@ function withMainApplicationPackage(config) {
   });
 }
 
+function withCellularProguardRules(config) {
+  return withDangerousMod(config, [
+    "android",
+    async (mod) => {
+      const proguardPath = path.join(
+        mod.modRequest.platformProjectRoot,
+        "app",
+        "proguard-rules.pro"
+      );
+      if (fs.existsSync(proguardPath)) {
+        let contents = fs.readFileSync(proguardPath, "utf8");
+        const marker = "# CellularSipBridge native keep rules";
+        if (!contents.includes(marker)) {
+          contents +=
+            `\n${marker}\n` +
+            `-keep class com.tamilvoiceai.androidsip.** { *; }\n` +
+            `-dontwarn okhttp3.**\n` +
+            `-dontwarn okio.**\n`;
+          fs.writeFileSync(proguardPath, contents, "utf8");
+        }
+      }
+      return mod;
+    },
+  ]);
+}
+
 function withCellularSipBridge(config) {
   config = withCellularManifest(config);
   config = withCellularKotlinSources(config);
   config = withOkHttpDependency(config);
   config = withMainApplicationPackage(config);
+  config = withCellularProguardRules(config);
   return config;
 }
 

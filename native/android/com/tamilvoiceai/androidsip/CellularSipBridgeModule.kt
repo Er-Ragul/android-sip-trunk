@@ -18,7 +18,7 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 
 /**
- * React Native NativeModule exposing Cellular SIM call handling, Android permissions,
+ * React Native NativeModule exposing Cellular SIM automatic call attending, Android permissions,
  * WebRTC/WebSocket AI audio bridge, and RFC 3261 SIP Trunk controls to vanilla JS.
  */
 class CellularSipBridgeModule(
@@ -32,6 +32,7 @@ class CellularSipBridgeModule(
     }
 
     init {
+        CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
         CellularBridgeCoordinator.eventEmitter = { eventName, params ->
             sendEventToJs(eventName, params)
         }
@@ -61,6 +62,7 @@ class CellularSipBridgeModule(
     @ReactMethod
     fun getPermissionStatus(promise: Promise) {
         try {
+            CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
             val map = Arguments.createMap()
             var allGranted = true
             for (perm in requiredPermissions()) {
@@ -70,6 +72,7 @@ class CellularSipBridgeModule(
             }
             map.putBoolean("allGranted", allGranted)
             map.putBoolean("handleCallsAllowed", CellularBridgeCoordinator.handleCallsAllowed)
+            map.putBoolean("autoAnswerEnabled", CellularBridgeCoordinator.autoAnswerEnabled)
             promise.resolve(map)
         } catch (e: Exception) {
             promise.reject("PERM_CHECK_ERR", e.message, e)
@@ -119,8 +122,36 @@ class CellularSipBridgeModule(
 
     @ReactMethod
     fun setHandleCallsAllowed(allowed: Boolean, promise: Promise) {
+        CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
         CellularBridgeCoordinator.handleCallsAllowed = allowed
+        if (!allowed) {
+            CellularBridgeCoordinator.cancelPendingAutoAnswer()
+        }
+        CellularBridgeCoordinator.savePrefs(reactContext.applicationContext)
         promise.resolve(allowed)
+    }
+
+    @ReactMethod
+    fun setAutoAnswerConfig(
+        enabled: Boolean,
+        delayMs: Int,
+        requireBackendOnline: Boolean,
+        promise: Promise
+    ) {
+        CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
+        CellularBridgeCoordinator.autoAnswerEnabled = enabled
+        CellularBridgeCoordinator.autoAnswerDelayMs = delayMs.toLong().coerceIn(0L, 15000L)
+        CellularBridgeCoordinator.requireBackendOnline = requireBackendOnline
+        if (!enabled) {
+            CellularBridgeCoordinator.cancelPendingAutoAnswer()
+        }
+        CellularBridgeCoordinator.savePrefs(reactContext.applicationContext)
+        val result = Arguments.createMap().apply {
+            putBoolean("autoAnswerEnabled", CellularBridgeCoordinator.autoAnswerEnabled)
+            putInt("autoAnswerDelayMs", CellularBridgeCoordinator.autoAnswerDelayMs.toInt())
+            putBoolean("requireBackendOnline", CellularBridgeCoordinator.requireBackendOnline)
+        }
+        promise.resolve(result)
     }
 
     @ReactMethod
@@ -130,15 +161,19 @@ class CellularSipBridgeModule(
         autoAnswerDelayMs: Int,
         promise: Promise
     ) {
+        CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
         CellularBridgeCoordinator.backendUrl = backendUrl.trim().trimEnd('/')
         CellularBridgeCoordinator.useSpeakerphoneBridge = useSpeakerphoneBridge
-        CellularBridgeCoordinator.autoAnswerDelayMs = autoAnswerDelayMs.toLong()
+        CellularBridgeCoordinator.autoAnswerDelayMs = autoAnswerDelayMs.toLong().coerceIn(0L, 15000L)
+        CellularBridgeCoordinator.savePrefs(reactContext.applicationContext)
         promise.resolve(true)
     }
 
     @ReactMethod
     fun setBluetoothHfpBridge(enabled: Boolean, promise: Promise) {
+        CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
         CellularBridgeCoordinator.useBluetoothHfpBridge = enabled
+        CellularBridgeCoordinator.savePrefs(reactContext.applicationContext)
         promise.resolve(enabled)
     }
 
@@ -146,7 +181,7 @@ class CellularSipBridgeModule(
     fun checkBackendCellularStatus(backendUrl: String, promise: Promise) {
         Thread {
             try {
-                val probe = AiWebRtcConnector({}, {}, { _, _ -> }, {}, {})
+                val probe = AiWebRtcConnector({}, {}, { _, _ -> }, {}, { _, _ -> })
                 val json = probe.fetchCellularStatus(backendUrl)
                 promise.resolve(json.toString())
             } catch (e: Exception) {
@@ -205,13 +240,22 @@ class CellularSipBridgeModule(
 
     @ReactMethod
     fun getBridgeStatus(promise: Promise) {
+        CellularBridgeCoordinator.ensureLoaded(reactContext.applicationContext)
         val map = Arguments.createMap().apply {
             putString("callState", CellularBridgeCoordinator.currentCallState)
             putString("callerNumber", CellularBridgeCoordinator.currentCallerNumber)
             putBoolean("handleCallsAllowed", CellularBridgeCoordinator.handleCallsAllowed)
+            putBoolean("autoAnswerEnabled", CellularBridgeCoordinator.autoAnswerEnabled)
+            putInt("autoAnswerDelayMs", CellularBridgeCoordinator.autoAnswerDelayMs.toInt())
+            putBoolean("requireBackendOnline", CellularBridgeCoordinator.requireBackendOnline)
+            putBoolean("useBluetoothHfpBridge", CellularBridgeCoordinator.useBluetoothHfpBridge)
+            putBoolean("useSpeakerphoneBridge", CellularBridgeCoordinator.useSpeakerphoneBridge)
             putBoolean("bridgeConnected", CellularBridgeCoordinator.isBridgeConnected())
             putBoolean("sipTrunkRunning", CellularBridgeCoordinator.isSipTrunkRunning())
             putString("backendUrl", CellularBridgeCoordinator.backendUrl)
+            putInt("attendedCallsCount", CellularBridgeCoordinator.attendedCallsCount)
+            putString("lastAttendedCaller", CellularBridgeCoordinator.lastAttendedCaller)
+            putDouble("lastAttendedAtMs", CellularBridgeCoordinator.lastAttendedAtMs.toDouble())
         }
         promise.resolve(map)
     }

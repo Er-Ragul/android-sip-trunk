@@ -347,6 +347,11 @@ class CellularAudioBridge(
         }
     }
 
+    /** Remaining buffered AI speech playback time in milliseconds (for safe delayed hangup). */
+    fun remainingPlaybackMs(): Long {
+        return (aiPlaybackEndsAtMs.get() - System.currentTimeMillis()).coerceAtLeast(0L)
+    }
+
     /** Called ONLY on explicit cancel / barge-in — never on normal turn_complete! */
     fun interruptPlayback() {
         aiPlaybackEndsAtMs.set(0L)
